@@ -1,11 +1,11 @@
 // Service worker: keeps the app usable offline.
 // - App shell (page, JS/CSS, icons): page network-first, hashed assets cache-first.
-// - Options and expenses (GET /api/options, /api/expenses): network-first, cached copy when offline.
+// - Options, expenses and visits (GET /api/options, /api/expenses, /api/visits): network-first, cached copy when offline.
 // - Everything else, including POSTs, goes straight to the network. Saves made offline are
 //   queued by the page itself (not Background Sync, which iOS doesn't support).
-const CACHE = "uitgaven-v2";
+const CACHE = "uitgaven-v3";
 const SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
-const CACHED_API = ["/api/options", "/api/expenses"];
+const CACHED_API = ["/api/options", "/api/expenses", "/api/visits"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

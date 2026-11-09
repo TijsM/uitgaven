@@ -1,4 +1,5 @@
 import { Client, isFullPage, type PageObjectResponse } from "@notionhq/client";
+import { visitHours } from "@/lib/visits";
 
 export const notion = new Client({ auth: process.env.NOTION_TOKEN });
 
@@ -89,10 +90,11 @@ export async function listExpenses(): Promise<{ expenses: ExpenseRow[]; todos: T
     .map(toRow)
     .map(({ id, url, description, vendor, amount, notes }) => ({ id, url, description, vendor, amount, notes }));
 
-  const databaseUrl =
-    "parent" in ds && ds.parent.type === "database_id" ?`https://www.notion.so/${ds.parent.database_id.replace(/-/g, "")}` : null;
-  return { expenses, todos, databaseUrl };
+  return { expenses, todos, databaseUrl: databaseUrl(ds) };
 }
+
+const databaseUrl = (ds: Awaited<ReturnType<typeof notion.dataSources.retrieve>>) =>
+  "parent" in ds && ds.parent.type === "database_id" ? `https://www.notion.so/${ds.parent.database_id.replace(/-/g, "")}` : null;
 
 // Adds the checkbox to the database the first time an item is put on the list.
 async function ensureTodoProperty() {
@@ -167,4 +169,96 @@ export async function createExpense(e: Expense) {
   } else {
     await notion.pages.create({ parent: { type: "data_source_id", data_source_id: dataSourceId() }, properties });
   }
+}
+
+// Contractor visits to the site live in their own database, see the README for its columns.
+const visitsSourceId = () => process.env.NOTION_VISITS_DATA_SOURCE_ID;
+
+export type VisitRow = {
+  id: string;
+  url: string;
+  contractor: string;
+  work: string;
+  start: string;
+  end: string | null; // null while the contractor is still on site
+  pause: number;
+  hours: number | null;
+};
+
+export type Visit = {
+  id?: string | null;
+  contractor: string;
+  work?: string | null;
+  start: string;
+  end?: string | null;
+  pause?: number | null;
+};
+
+const toVisit = (page: PageObjectResponse): VisitRow | null => {
+  const p = page.properties;
+  const when = p.Tijd?.type === "date" ? p.Tijd.date : null;
+  if (!when) return null;
+  const contractor = select(p.Aannemer) ?? "";
+  const work = plain(p.Omschrijving);
+  return {
+    id: page.id,
+    url: page.url,
+    contractor,
+    // The title falls back to the contractor's name when no work was noted down
+    work: work === contractor ? "" : work,
+    start: when.start,
+    end: when.end,
+    pause: p["Pauze (min)"]?.type === "number" ? (p["Pauze (min)"].number ?? 0) : 0,
+    hours: p.Uren?.type === "number" ? p.Uren.number : null,
+  };
+};
+
+// All visits, newest first: every page is read so the month totals are always complete.
+export async function listVisits() {
+  const id = visitsSourceId();
+  if (!id) return { configured: false, visits: [] as VisitRow[], contractors: [] as string[], databaseUrl: null };
+
+  const ds = await notion.dataSources.retrieve({ data_source_id: id });
+  const pages: PageObjectResponse[] = [];
+  let cursor: string | undefined;
+  do {
+    const res = await notion.dataSources.query({
+      data_source_id: id,
+      sorts: [{ property: "Tijd", direction: "descending" }],
+      page_size: 100,
+      start_cursor: cursor,
+    });
+    pages.push(...res.results.filter(isFullPage));
+    cursor = res.has_more ? (res.next_cursor ?? undefined) : undefined;
+  } while (cursor);
+
+  const prop = ds.properties.Aannemer;
+  return {
+    configured: true,
+    visits: pages.map(toVisit).filter((v) => v !== null),
+    contractors: prop?.type === "select" ? prop.select.options.map((o) => o.name) : [],
+    databaseUrl: databaseUrl(ds),
+  };
+}
+
+export async function saveVisit(v: Visit) {
+  const id = visitsSourceId();
+  if (!id) throw new Error("NOTION_VISITS_DATA_SOURCE_ID is not set");
+
+  const pause = Math.max(0, Number(v.pause) || 0);
+  // Notion doesn't allow commas in select options
+  const contractor = v.contractor.replace(/,/g, " ").trim().slice(0, 100);
+  const properties = {
+    Omschrijving: { title: text(v.work?.trim() || contractor) },
+    Aannemer: { select: { name: contractor } },
+    Tijd: { date: { start: v.start, end: v.end || null } },
+    "Pauze (min)": { number: pause },
+    Uren: { number: v.end ? visitHours(v.start, v.end, pause) : null },
+  };
+  if (v.id) await notion.pages.update({ page_id: v.id, properties });
+  else await notion.pages.create({ parent: { type: "data_source_id", data_source_id: id }, properties });
+}
+
+export async function deleteVisit(id: string) {
+  await notion.pages.update({ page_id: id, in_trash: true });
 }

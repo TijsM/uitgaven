@@ -5,8 +5,12 @@ import type { Receipt } from "@/lib/extract";
 import type { Expense, ExpenseRow, TodoRow } from "@/lib/notion";
 import { dequeue, enqueue, readOutbox, type Queued } from "@/lib/outbox";
 import { InstallPrompt } from "./install-prompt";
+import { Combo, monthLabel, shortDate } from "./ui";
+import { Visits } from "./visits";
 
 type Row = ExpenseRow & { pending?: boolean };
+
+type Tab = "expenses" | "visits";
 
 type Draft = {
   description: string;
@@ -22,12 +26,6 @@ const emptyDraft: Draft = { description: "", vendor: "", date: "", amount: "", v
 
 const money = (n: number | null) => (n == null ? "" : n.toFixed(2).replace(".", ","));
 const euro = (n: number) => new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(n);
-const monthLabel = (ym: string) => {
-  const label = new Date(`${ym}-01T12:00:00`).toLocaleDateString("nl-NL", { month: "long", year: "numeric" });
-  return label.charAt(0).toUpperCase() + label.slice(1);
-};
-const shortDate = (d: string) =>
-  new Date(`${d}T12:00:00`).toLocaleDateString("nl-NL", { day: "numeric", month: "short" });
 // The fields an expense needs to count as complete; anything missing is highlighted in the overview.
 const missingFields = (e: { amount: number | null; date: string | null; paymentMethod: string | null }) =>
   [e.amount == null && "bedrag", !e.date && "datum", !e.paymentMethod && "betaalmethode"].filter(Boolean) as string[];
@@ -107,63 +105,6 @@ function Choice({
   );
 }
 
-// Text field with a dropdown of existing options. Opening it shows every option;
-// typing filters the list, and anything typed that isn't in it becomes a new option.
-function Combo({
-  options,
-  value,
-  onChange,
-  disabled,
-}: {
-  options: string[];
-  value: string;
-  onChange: (v: string) => void;
-  disabled?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState("");
-  const shown = options.filter((o) => o.toLowerCase().includes(filter.toLowerCase()));
-
-  return (
-    <div className="combo">
-      <input
-        value={value}
-        disabled={disabled}
-        onFocus={() => {
-          setFilter("");
-          setOpen(true);
-        }}
-        onBlur={() => setOpen(false)}
-        onChange={(e) => {
-          onChange(e.target.value);
-          setFilter(e.target.value);
-          setOpen(true);
-        }}
-        onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), e.currentTarget.blur())}
-      />
-      {open && shown.length > 0 && (
-        <ul className="combo-list">
-          {shown.map((o) => (
-            <li
-              key={o}
-              className={o === value ? "on" : undefined}
-              // mousedown fires before the input's blur, so the pick isn't lost
-              onMouseDown={(e) => {
-                e.preventDefault();
-                onChange(o);
-                setOpen(false);
-                (document.activeElement as HTMLElement | null)?.blur();
-              }}
-            >
-              {o}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 // Textarea that grows with its content. singleLine turns Enter into "done" instead of a newline.
 function AutoText({
   value,
@@ -197,6 +138,7 @@ function AutoText({
 
 export default function Home() {
   const [password, setPassword] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("expenses");
   const [methods, setMethods] = useState<string[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [vendors, setVendors] = useState<string[]>([]);
@@ -227,6 +169,7 @@ export default function Home() {
   useEffect(() => {
     setPassword(localStorage.getItem("password") ?? "");
     setMethod(localStorage.getItem("method") ?? "");
+    if (localStorage.getItem("tab") === "visits") setTab("visits");
   }, []);
 
   useEffect(() => {
@@ -490,6 +433,36 @@ export default function Home() {
       </main>
     );
 
+  const tabs = (
+    <nav className="tabs">
+      {(
+        [
+          ["expenses", "Uitgaven"],
+          ["visits", "Werfuren"],
+        ] as const
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          className={tab === id ? "tab on" : "tab"}
+          onClick={() => {
+            localStorage.setItem("tab", id);
+            setTab(id);
+          }}
+        >
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+
+  if (tab === "visits" && !file && !manual)
+    return (
+      <main>
+        {tabs}
+        <Visits api={api} online={online} />
+      </main>
+    );
+
   const inputs = (
     <>
       <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => start(e.target.files?.[0])} />
@@ -522,6 +495,7 @@ export default function Home() {
 
     return (
       <main>
+        {tabs}
         <h1>Uitgaven</h1>
         <InstallPrompt />
         {!online && (

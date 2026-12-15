@@ -627,23 +627,51 @@ a.expense-row:active {
   width: 92px;
 }
 
-.paid-toggle {
-  padding: 4px 9px;
-  border: 1px solid #d6d3d1;
-  border-radius: 999px;
-  background: white;
+/* Ledger of one contractor */
+.back {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
   color: #78716c;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
-  white-space: nowrap;
 }
 
-.paid-toggle.on {
-  border-color: #bbf7d0;
-  background: #dcfce7;
+.balance {
+  padding: 14px;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  background: white;
+}
+
+.balance strong {
+  display: block;
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+}
+
+.balance .row-button {
+  margin-top: 4px;
+  color: #78716c;
+  font-size: 13px;
+}
+
+.balance .rate-form {
+  margin-top: 8px;
+  align-items: center;
+}
+
+.expense-amount.deducted {
   color: #166534;
 }
 
-.paid-toggle:disabled {
+/* Notes are there to be read, so they wrap */
+.ledger .expense-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.tab:disabled {
   opacity: 0.5;
 }

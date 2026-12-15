@@ -2,22 +2,20 @@
 
 import { useEffect, useState } from "react";
 import type { Visit, VisitRow } from "@/lib/notion";
-import { visitCost, visitHours } from "@/lib/visits";
-import { Combo, euro, monthLabel, parseMoney, shortDate } from "./ui";
+import { ledger, visitCost, visitHours, type LedgerEntry } from "@/lib/visits";
+import { balanceLabel, Ledger } from "./ledger";
+import { Combo, dayOf, euro, hoursLabel, monthLabel, pad, shortDate, timeOf } from "./ui";
 
 type Data = {
   configured: boolean;
   visits: VisitRow[];
   contractors: string[];
   rates?: Record<string, number>; // missing in copies cached before rates existed
+  entries?: LedgerEntry[]; // idem, from before the ledger
   databaseUrl: string | null;
 };
 
 type Form = { id: string | null; contractor: string; work: string; date: string; from: string; to: string; pause: string };
-
-const pad = (n: number) => String(n).padStart(2, "0");
-const dayOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const timeOf = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 // Date and time as picked, with the device's UTC offset so Notion shows the same time of day.
 function toIso(date: string, time: string) {
@@ -25,8 +23,6 @@ function toIso(date: string, time: string) {
   const abs = Math.abs(offset);
   return `${date}T${time}:00${offset < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
-
-const hoursLabel = (n: number) => `${n.toLocaleString("nl-NL", { maximumFractionDigits: 2 })} u`;
 
 export function Visits({
   api,
@@ -39,8 +35,8 @@ export function Visits({
   const [form, setForm] = useState<Form | null>(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const [rateForm, setRateForm] = useState<{ contractor: string; value: string } | null>(null);
-  const [busy, setBusy] = useState(false); // saving a rate or a payment
+  // The contractor whose ledger is open; pay: straight to the form for a new payment
+  const [account, setAccount] = useState<{ contractor: string; pay: boolean } | null>(null);
 
   const load = () =>
     api("/api/visits")
@@ -82,38 +78,6 @@ export function Visits({
       setStatus("❌ Verwijderen mislukt");
       load();
     }
-  }
-
-  const send = (path: string, method: string, body: unknown) =>
-    api(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-
-  async function saveRate(e: React.FormEvent) {
-    e.preventDefault();
-    if (!rateForm) return;
-    setBusy(true);
-    setStatus(null);
-    try {
-      await send("/api/contractors", "PUT", { contractor: rateForm.contractor, rate: parseMoney(rateForm.value) });
-      setRateForm(null);
-      await load();
-    } catch {
-      setStatus("❌ Uurtarief opslaan mislukt, probeer opnieuw");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function mark(visits: VisitRow[], paid: boolean) {
-    setBusy(true);
-    setStatus(null);
-    try {
-      await send("/api/visits", "PATCH", { ids: visits.map((v) => v.id), paid });
-    } catch {
-      setStatus("❌ Betaling bijwerken mislukt, probeer opnieuw");
-    }
-    // Also after a failure: part of the visits may have been updated
-    await load();
-    setBusy(false);
   }
 
   if (form) {
@@ -209,72 +173,53 @@ export function Visits({
   }
 
   const rates = data?.rates ?? {};
+  const entries = data?.entries ?? [];
+  const accountOf = (name: string) =>
+    ledger(name, data?.visits ?? [], entries, (iso) => dayOf(new Date(iso)), rates[name]);
+
+  if (account) {
+    return (
+      <Ledger
+        key={account.contractor}
+        contractor={account.contractor}
+        account={accountOf(account.contractor)}
+        rate={rates[account.contractor]}
+        startPaying={account.pay}
+        api={api}
+        online={online}
+        reload={load}
+        onEditVisit={(v) => {
+          setAccount({ ...account, pay: false });
+          edit(v);
+        }}
+        onClose={() => {
+          setStatus(null);
+          setAccount(null);
+        }}
+      />
+    );
+  }
+
+  // Also contractors that only have payments left, e.g. after their name was changed in Notion
+  const contractors = [...new Set([...(data?.contractors ?? []), ...entries.map((e) => e.contractor)])];
 
   const contractorRow = (name: string) => {
+    const { balance, unpriced } = accountOf(name);
     const rate: number | undefined = rates[name];
-    const finished = data!.visits.filter((v) => v.end && v.contractor === name);
-    const open = finished.filter((v) => !v.paid);
-    const paid = finished.filter((v) => v.paid);
-    const hours = (list: VisitRow[]) => hoursLabel(list.reduce((sum, v) => sum + (v.hours ?? 0), 0));
-    const openCost = rate != null ? euro(open.reduce((sum, v) => sum + (visitCost(v, rate) ?? 0), 0)) : null;
-
-    if (rateForm?.contractor === name) {
-      const value = parseMoney(rateForm.value);
-      return (
-        <li key={name}>
-          <form className="expense-row rate-form" onSubmit={saveRate}>
-            <span className="expense-main expense-title">{name}</span>
-            <input
-              autoFocus
-              inputMode="decimal"
-              placeholder="€ / uur"
-              aria-label={`Uurtarief van ${name}`}
-              value={rateForm.value}
-              onChange={(e) => setRateForm({ contractor: name, value: e.target.value })}
-            />
-            <button className="primary small" disabled={!online || busy || (value != null && !(value >= 0))}>
-              Opslaan
-            </button>
-            <button type="button" className="icon-button" aria-label="Annuleren" disabled={busy} onClick={() => setRateForm(null)}>
-              ✕
-            </button>
-          </form>
-        </li>
-      );
-    }
-
     return (
       <li key={name}>
         <div className="expense-row">
-          <button
-            className="expense-main row-button"
-            disabled={!online || busy}
-            onClick={() => setRateForm({ contractor: name, value: rate != null ? String(rate).replace(".", ",") : "" })}
-          >
-            <span className="expense-title">{name}</span>
-            <span className="expense-meta">{rate != null ? `${euro(rate)} / uur ✎` : "Uurtarief instellen ✎"}</span>
+          <button className="expense-main row-button" onClick={() => setAccount({ contractor: name, pay: false })}>
+            <span className="expense-title">{name} ›</span>
+            <span className="expense-meta">{rate != null ? `${euro(rate)} / uur` : "Nog geen uurtarief"}</span>
           </button>
           <div className="hours-cell">
-            <span className="expense-amount">
-              {open.length ? `${openCost ?? hours(open)} open` : "Niets open"}
-            </span>
-            <span className="expense-meta">
-              {[open.length > 0 && openCost && `${hours(open)} open`, `${hours(paid)} betaald`].filter(Boolean).join(" · ")}
-            </span>
+            <span className="expense-amount">{balanceLabel(balance)}</span>
+            {unpriced > 0 && <span className="expense-meta">{hoursLabel(unpriced)} zonder tarief</span>}
           </div>
-          {open.length > 0 && (
-            <button
-              className="secondary small"
-              disabled={!online || busy}
-              onClick={() => {
-                const what = [hours(open), openCost].filter(Boolean).join(" · ");
-                const note = rate == null ? "\n\nEr is nog geen uurtarief ingesteld, dus er wordt geen bedrag bewaard." : "";
-                if (confirm(`Alle open uren van ${name} (${what}) als betaald markeren?${note}`)) mark(open, true);
-              }}
-            >
-              Betaald
-            </button>
-          )}
+          <button className="secondary small" disabled={!online} onClick={() => setAccount({ contractor: name, pay: true })}>
+            Betalen
+          </button>
         </div>
       </li>
     );
@@ -292,21 +237,10 @@ export function Visits({
             <span className="expense-meta">{[when, v.work].filter(Boolean).join(" · ")}</span>
           </button>
           {v.end ? (
-            <>
-              <div className="hours-cell">
-                <span className="expense-amount">{v.hours != null ? hoursLabel(v.hours) : "–"}</span>
-                {cost != null && <span className="expense-meta">{euro(cost)}</span>}
-              </div>
-              <button
-                className={v.paid ? "paid-toggle on" : "paid-toggle"}
-                aria-pressed={!!v.paid}
-                aria-label="Betaald"
-                disabled={!online || busy}
-                onClick={() => mark([v], !v.paid)}
-              >
-                {v.paid ? "✓ Betaald" : "Open"}
-              </button>
-            </>
+            <div className="hours-cell">
+              <span className="expense-amount">{v.hours != null ? hoursLabel(v.hours) : "–"}</span>
+              {cost != null && <span className="expense-meta">{euro(cost)}</span>}
+            </div>
           ) : (
             <button className="secondary small" disabled={!online} onClick={() => edit(v, true)}>
               Vertrek
@@ -350,10 +284,10 @@ export function Visits({
         </section>
       )}
 
-      {!!data?.contractors.length && (
+      {contractors.length > 0 && (
         <section className="overview">
           <label>Aannemers</label>
-          <ul className="expenses">{data.contractors.map(contractorRow)}</ul>
+          <ul className="expenses">{contractors.map(contractorRow)}</ul>
         </section>
       )}
 

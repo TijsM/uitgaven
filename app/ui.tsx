@@ -4,6 +4,12 @@ import { useState } from "react";
 
 export const euro = (n: number) => new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(n);
 
+export const hoursLabel = (n: number) => `${n.toLocaleString("nl-NL", { maximumFractionDigits: 2 })} u`;
+
+export const pad = (n: number) => String(n).padStart(2, "0");
+export const dayOf = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const timeOf = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
 export const parseMoney = (s: string) => (s.trim() ? Number(s.replace(/\s/g, "").replace(",", ".")) : null);
 
 export const monthLabel = (ym: string) => {

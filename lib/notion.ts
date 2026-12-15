@@ -1,5 +1,5 @@
 import { Client, isFullPage, type PageObjectResponse } from "@notionhq/client";
-import { visitHours } from "@/lib/visits";
+import { visitHours, type EntryType, type LedgerEntry } from "@/lib/visits";
 
 export const notion = new Client({ auth: process.env.NOTION_TOKEN });
 
@@ -183,8 +183,8 @@ export type VisitRow = {
   end: string | null; // null while the contractor is still on site
   pause: number;
   hours: number | null;
-  paid: boolean;
-  rate: number | null; // hourly rate it was paid at, only set on paid visits
+  paid: boolean; // settled in full before the ledger existed, so it doesn't count towards the balance
+  rate: number | null; // hourly rate fixed by a payment, null while the contractor's current rate applies
 };
 
 export type Visit = {
@@ -196,7 +196,8 @@ export type Visit = {
   pause?: number | null;
 };
 
-// Columns that are added to the visits database the first time visits are marked as paid.
+// PAID was set per visit before the ledger existed and is only read now.
+// RATE is added to the visits database the first time a payment fixes the rate of earlier visits.
 const PAID = "Betaald";
 const RATE = "Uurtarief";
 
@@ -224,6 +225,8 @@ const toVisit = (page: PageObjectResponse): VisitRow | null => {
 // Current hourly rates live in a second data source, "Aannemers", inside the visits database.
 // It is created the first time a rate is set.
 const CONTRACTORS = "Aannemers";
+// Payments and manual additions live in a third one, created with the first entry.
+const LEDGER = "Boekingen";
 
 async function visitsDatabase() {
   const id = visitsSourceId();
@@ -233,7 +236,25 @@ async function visitsDatabase() {
   const databaseId = ds.parent.database_id;
   const db = await notion.databases.retrieve({ database_id: databaseId });
   const sources = "data_sources" in db ? db.data_sources : [];
-  return { ds, databaseId, contractorsId: sources.find((s) => s.name === CONTRACTORS)?.id ?? null };
+  const sourceId = (name: string) => sources.find((s) => s.name === name)?.id ?? null;
+  return { ds, databaseId, contractorsId: sourceId(CONTRACTORS), ledgerId: sourceId(LEDGER) };
+}
+
+// Reads every page of results, so totals and balances are always complete.
+async function queryAll(id: string, sortBy: string) {
+  const pages: PageObjectResponse[] = [];
+  let cursor: string | undefined;
+  do {
+    const res = await notion.dataSources.query({
+      data_source_id: id,
+      sorts: [{ property: sortBy, direction: "descending" }],
+      page_size: 100,
+      start_cursor: cursor,
+    });
+    pages.push(...res.results.filter(isFullPage));
+    cursor = res.has_more ? (res.next_cursor ?? undefined) : undefined;
+  } while (cursor);
+  return pages;
 }
 
 async function listRates(contractorsId: string | null) {
@@ -271,27 +292,81 @@ export async function saveRate(contractor: string, rate: number | null) {
   });
 }
 
-// Marks finished visits as paid at their contractor's current rate, or as unpaid again.
-export async function markVisits(ids: string[], paid: boolean) {
+const toEntry = (page: PageObjectResponse): LedgerEntry | null => {
+  const p = page.properties;
+  const contractor = select(p.Aannemer);
+  const date = p.Datum?.type === "date" ? p.Datum.date?.start : null;
+  const amount = p.Bedrag?.type === "number" ? p.Bedrag.number : null;
+  const type = select(p.Type);
+  if (!contractor || !date || amount == null || (type !== "Betaling" && type !== "Bijtelling")) return null;
+  return { id: page.id, contractor, type, date: date.slice(0, 10), amount, note: plain(p.Notitie) };
+};
+
+export type NewEntry = {
+  id?: string | null;
+  contractor: string;
+  type: EntryType;
+  date: string;
+  amount: number;
+  note?: string | null;
+};
+
+// Books a payment (lowers what the contractor is owed) or an addition (raises it), or updates one when an id is given.
+export async function saveEntry(e: NewEntry) {
+  const contractor = contractorName(e.contractor);
+  const properties = {
+    Notitie: { title: text(e.note?.trim() ?? "") },
+    Aannemer: { select: { name: contractor } },
+    Type: { select: { name: e.type } },
+    Datum: { date: { start: e.date } },
+    Bedrag: { number: e.amount },
+  };
+  if (e.id) {
+    await notion.pages.update({ page_id: e.id, properties });
+    return;
+  }
+
+  if (e.type === "Betaling") await fixRates(contractor);
+  const { databaseId, ledgerId } = await visitsDatabase();
+  const sourceId =
+    ledgerId ??
+    (
+      await notion.dataSources.create({
+        parent: { type: "database_id", database_id: databaseId },
+        title: text(LEDGER),
+        properties: {
+          Notitie: { title: {} },
+          Aannemer: { select: {} },
+          Type: { select: { options: [{ name: "Betaling" }, { name: "Bijtelling" }] } },
+          Datum: { date: {} },
+          Bedrag: { number: { format: "euro" } },
+        },
+      })
+    ).id;
+  await notion.pages.create({ parent: { type: "data_source_id", data_source_id: sourceId }, properties });
+}
+
+// Writes the current rate onto the finished visits that don't have one yet, so that changing the
+// rate after a payment doesn't change what was already owed at that moment.
+async function fixRates(contractor: string) {
   const { visits, rates } = await listVisits();
-  // Visits already in the right state are skipped, so a paid visit never gets a newer rate
-  const changed = visits.filter((v) => ids.includes(v.id) && v.end && v.paid !== paid);
-  if (!changed.length) return;
+  const rate = rates[contractor];
+  const loose = visits.filter((v) => v.contractor === contractor && v.end && !v.paid && v.rate == null);
+  if (rate == null || !loose.length) return;
 
   await notion.dataSources.update({
     data_source_id: visitsSourceId()!,
-    properties: { [PAID]: { checkbox: {} }, [RATE]: { number: { format: "euro" } } },
+    properties: { [RATE]: { number: { format: "euro" } } },
   });
   // One by one: Notion allows about three requests per second
-  for (const v of changed) {
-    await notion.pages.update({
-      page_id: v.id,
-      properties: { [PAID]: { checkbox: paid }, [RATE]: { number: paid ? (rates[v.contractor] ?? null) : null } },
-    });
-  }
+  for (const v of loose) await notion.pages.update({ page_id: v.id, properties: { [RATE]: { number: rate } } });
 }
 
-// All visits, newest first: every page is read so the month totals are always complete.
+export async function deleteEntry(id: string) {
+  await notion.pages.update({ page_id: id, in_trash: true });
+}
+
+// All visits, newest first, with everything needed to work out what each contractor is owed.
 export async function listVisits() {
   const id = visitsSourceId();
   if (!id) {
@@ -300,24 +375,17 @@ export async function listVisits() {
       visits: [] as VisitRow[],
       contractors: [] as string[],
       rates: {} as Record<string, number>,
+      entries: [] as LedgerEntry[],
       databaseUrl: null,
     };
   }
 
-  const { ds, contractorsId } = await visitsDatabase();
-  const contractorRates = await listRates(contractorsId);
-  const pages: PageObjectResponse[] = [];
-  let cursor: string | undefined;
-  do {
-    const res = await notion.dataSources.query({
-      data_source_id: id,
-      sorts: [{ property: "Tijd", direction: "descending" }],
-      page_size: 100,
-      start_cursor: cursor,
-    });
-    pages.push(...res.results.filter(isFullPage));
-    cursor = res.has_more ? (res.next_cursor ?? undefined) : undefined;
-  } while (cursor);
+  const { ds, contractorsId, ledgerId } = await visitsDatabase();
+  const [contractorRates, pages, entryPages] = await Promise.all([
+    listRates(contractorsId),
+    queryAll(id, "Tijd"),
+    ledgerId ? queryAll(ledgerId, "Datum") : [],
+  ]);
 
   const rates: Record<string, number> = {};
   for (const r of contractorRates) if (r.rate != null) rates[r.name] = r.rate;
@@ -328,6 +396,7 @@ export async function listVisits() {
     visits: pages.map(toVisit).filter((v) => v !== null),
     contractors: prop?.type === "select" ? prop.select.options.map((o) => o.name) : [],
     rates,
+    entries: entryPages.map(toEntry).filter((e) => e !== null),
     databaseUrl: databaseUrl(ds),
   };
 }
@@ -345,7 +414,16 @@ export async function saveVisit(v: Visit) {
     "Pauze (min)": { number: pause },
     Uren: { number: v.end ? visitHours(v.start, v.end, pause) : null },
   };
-  if (v.id) await notion.pages.update({ page_id: v.id, properties });
+  if (v.id) {
+    // A fixed rate belongs to the contractor it was agreed with
+    const page = await notion.pages.retrieve({ page_id: v.id });
+    const before = isFullPage(page) ? toVisit(page) : null;
+    const resetRate = before?.rate != null && before.contractor !== contractor;
+    await notion.pages.update({
+      page_id: v.id,
+      properties: { ...properties, ...(resetRate && { [RATE]: { number: null } }) },
+    });
+  }
   else await notion.pages.create({ parent: { type: "data_source_id", data_source_id: id }, properties });
 }
 

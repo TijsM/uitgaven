@@ -2,6 +2,10 @@
 
 import { useState } from "react";
 
+export const euro = (n: number) => new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(n);
+
+export const parseMoney = (s: string) => (s.trim() ? Number(s.replace(/\s/g, "").replace(",", ".")) : null);
+
 export const monthLabel = (ym: string) => {
   const label = new Date(`${ym}-01T12:00:00`).toLocaleDateString("nl-NL", { month: "long", year: "numeric" });
   return label.charAt(0).toUpperCase() + label.slice(1);

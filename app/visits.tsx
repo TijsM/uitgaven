@@ -2,10 +2,16 @@
 
 import { useEffect, useState } from "react";
 import type { Visit, VisitRow } from "@/lib/notion";
-import { visitHours } from "@/lib/visits";
-import { Combo, monthLabel, shortDate } from "./ui";
+import { visitCost, visitHours } from "@/lib/visits";
+import { Combo, euro, monthLabel, parseMoney, shortDate } from "./ui";
 
-type Data = { configured: boolean; visits: VisitRow[]; contractors: string[]; databaseUrl: string | null };
+type Data = {
+  configured: boolean;
+  visits: VisitRow[];
+  contractors: string[];
+  rates?: Record<string, number>; // missing in copies cached before rates existed
+  databaseUrl: string | null;
+};
 
 type Form = { id: string | null; contractor: string; work: string; date: string; from: string; to: string; pause: string };
 
@@ -33,6 +39,8 @@ export function Visits({
   const [form, setForm] = useState<Form | null>(null);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [rateForm, setRateForm] = useState<{ contractor: string; value: string } | null>(null);
+  const [busy, setBusy] = useState(false); // saving a rate or a payment
 
   const load = () =>
     api("/api/visits")
@@ -74,6 +82,38 @@ export function Visits({
       setStatus("❌ Verwijderen mislukt");
       load();
     }
+  }
+
+  const send = (path: string, method: string, body: unknown) =>
+    api(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  async function saveRate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!rateForm) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      await send("/api/contractors", "PUT", { contractor: rateForm.contractor, rate: parseMoney(rateForm.value) });
+      setRateForm(null);
+      await load();
+    } catch {
+      setStatus("❌ Uurtarief opslaan mislukt, probeer opnieuw");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function mark(visits: VisitRow[], paid: boolean) {
+    setBusy(true);
+    setStatus(null);
+    try {
+      await send("/api/visits", "PATCH", { ids: visits.map((v) => v.id), paid });
+    } catch {
+      setStatus("❌ Betaling bijwerken mislukt, probeer opnieuw");
+    }
+    // Also after a failure: part of the visits may have been updated
+    await load();
+    setBusy(false);
   }
 
   if (form) {
@@ -168,9 +208,82 @@ export function Visits({
     );
   }
 
+  const rates = data?.rates ?? {};
+
+  const contractorRow = (name: string) => {
+    const rate: number | undefined = rates[name];
+    const finished = data!.visits.filter((v) => v.end && v.contractor === name);
+    const open = finished.filter((v) => !v.paid);
+    const paid = finished.filter((v) => v.paid);
+    const hours = (list: VisitRow[]) => hoursLabel(list.reduce((sum, v) => sum + (v.hours ?? 0), 0));
+    const openCost = rate != null ? euro(open.reduce((sum, v) => sum + (visitCost(v, rate) ?? 0), 0)) : null;
+
+    if (rateForm?.contractor === name) {
+      const value = parseMoney(rateForm.value);
+      return (
+        <li key={name}>
+          <form className="expense-row rate-form" onSubmit={saveRate}>
+            <span className="expense-main expense-title">{name}</span>
+            <input
+              autoFocus
+              inputMode="decimal"
+              placeholder="€ / uur"
+              aria-label={`Uurtarief van ${name}`}
+              value={rateForm.value}
+              onChange={(e) => setRateForm({ contractor: name, value: e.target.value })}
+            />
+            <button className="primary small" disabled={!online || busy || (value != null && !(value >= 0))}>
+              Opslaan
+            </button>
+            <button type="button" className="icon-button" aria-label="Annuleren" disabled={busy} onClick={() => setRateForm(null)}>
+              ✕
+            </button>
+          </form>
+        </li>
+      );
+    }
+
+    return (
+      <li key={name}>
+        <div className="expense-row">
+          <button
+            className="expense-main row-button"
+            disabled={!online || busy}
+            onClick={() => setRateForm({ contractor: name, value: rate != null ? String(rate).replace(".", ",") : "" })}
+          >
+            <span className="expense-title">{name}</span>
+            <span className="expense-meta">{rate != null ? `${euro(rate)} / uur ✎` : "Uurtarief instellen ✎"}</span>
+          </button>
+          <div className="hours-cell">
+            <span className="expense-amount">
+              {open.length ? `${openCost ?? hours(open)} open` : "Niets open"}
+            </span>
+            <span className="expense-meta">
+              {[open.length > 0 && openCost && `${hours(open)} open`, `${hours(paid)} betaald`].filter(Boolean).join(" · ")}
+            </span>
+          </div>
+          {open.length > 0 && (
+            <button
+              className="secondary small"
+              disabled={!online || busy}
+              onClick={() => {
+                const what = [hours(open), openCost].filter(Boolean).join(" · ");
+                const note = rate == null ? "\n\nEr is nog geen uurtarief ingesteld, dus er wordt geen bedrag bewaard." : "";
+                if (confirm(`Alle open uren van ${name} (${what}) als betaald markeren?${note}`)) mark(open, true);
+              }}
+            >
+              Betaald
+            </button>
+          )}
+        </div>
+      </li>
+    );
+  };
+
   const row = (v: VisitRow) => {
     const start = new Date(v.start);
     const when = `${shortDate(dayOf(start))} · ${timeOf(start)}${v.end ? `–${timeOf(new Date(v.end))}` : ""}`;
+    const cost = visitCost(v, rates[v.contractor]);
     return (
       <li key={v.id}>
         <div className="expense-row">
@@ -179,7 +292,21 @@ export function Visits({
             <span className="expense-meta">{[when, v.work].filter(Boolean).join(" · ")}</span>
           </button>
           {v.end ? (
-            <span className="expense-amount">{v.hours != null ? hoursLabel(v.hours) : "–"}</span>
+            <>
+              <div className="hours-cell">
+                <span className="expense-amount">{v.hours != null ? hoursLabel(v.hours) : "–"}</span>
+                {cost != null && <span className="expense-meta">{euro(cost)}</span>}
+              </div>
+              <button
+                className={v.paid ? "paid-toggle on" : "paid-toggle"}
+                aria-pressed={!!v.paid}
+                aria-label="Betaald"
+                disabled={!online || busy}
+                onClick={() => mark([v], !v.paid)}
+              >
+                {v.paid ? "✓ Betaald" : "Open"}
+              </button>
+            </>
           ) : (
             <button className="secondary small" disabled={!online} onClick={() => edit(v, true)}>
               Vertrek
@@ -220,6 +347,13 @@ export function Visits({
         <section className="overview">
           <label>Nu op de werf</label>
           <ul className="expenses">{onSite.map(row)}</ul>
+        </section>
+      )}
+
+      {!!data?.contractors.length && (
+        <section className="overview">
+          <label>Aannemers</label>
+          <ul className="expenses">{data.contractors.map(contractorRow)}</ul>
         </section>
       )}
 

@@ -5,7 +5,7 @@ import type { Receipt } from "@/lib/extract";
 import type { Expense, ExpenseRow, TodoRow } from "@/lib/notion";
 import { dequeue, enqueue, readOutbox, type Queued } from "@/lib/outbox";
 import { InstallPrompt } from "./install-prompt";
-import { Combo, monthLabel, shortDate } from "./ui";
+import { Combo, euro, monthLabel, parseMoney, shortDate } from "./ui";
 import { Visits } from "./visits";
 
 type Row = ExpenseRow & { pending?: boolean };
@@ -25,12 +25,9 @@ type Draft = {
 const emptyDraft: Draft = { description: "", vendor: "", date: "", amount: "", vat: null, category: "", notes: "" };
 
 const money = (n: number | null) => (n == null ? "" : n.toFixed(2).replace(".", ","));
-const euro = (n: number) => new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(n);
 // The fields an expense needs to count as complete; anything missing is highlighted in the overview.
 const missingFields = (e: { amount: number | null; date: string | null; paymentMethod: string | null }) =>
   [e.amount == null && "bedrag", !e.date && "datum", !e.paymentMethod && "betaalmethode"].filter(Boolean) as string[];
-
-const parseMoney = (s: string) => (s.trim() ? Number(s.replace(/\s/g, "").replace(",", ".")) : null);
 
 // Shrink phone photos before upload: faster to send and well within API limits.
 async function shrink(file: File): Promise<File> {

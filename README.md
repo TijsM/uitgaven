@@ -12,6 +12,8 @@ Vendor, category and payment method are Notion selects: the app lists the existi
 
 "Werfuren" is a second tab that tracks contractors visiting the site. A visit has a contractor, the work done, a date, start and end time and a break. Leave the end time empty when someone arrives: they show up under "Nu op de werf" until you tap "Vertrek". Finished visits are grouped by month, with total hours per month and per contractor.
 
+Under "Aannemers" you set each contractor's hourly rate and see which hours are still open and which are paid. Mark a single visit as paid with its "Open" button, or everything that's open with "Betaald" next to the contractor. A paid visit keeps the rate it was paid at, so a new rate only applies to open hours. The app adds what it needs to Notion on first use: a data source "Aannemers" (Naam, Uurtarief) in the visits database, and the columns "Betaald" and "Uurtarief" on the visits.
+
 ## Setup
 
 1. Create an internal integration at https://www.notion.so/profile/integrations and copy its token.

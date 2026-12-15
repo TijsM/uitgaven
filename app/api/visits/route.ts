@@ -1,5 +1,5 @@
 import { authorized, unauthorized } from "@/lib/auth";
-import { deleteVisit, listVisits, saveVisit, type Visit } from "@/lib/notion";
+import { deleteVisit, listVisits, markVisits, saveVisit, type Visit } from "@/lib/notion";
 import { visitHours } from "@/lib/visits";
 
 export async function GET(req: Request) {
@@ -19,6 +19,19 @@ export async function POST(req: Request) {
   }
 
   await saveVisit(visit);
+  return Response.json({ ok: true });
+}
+
+// Marks visits as paid or unpaid.
+export async function PATCH(req: Request) {
+  if (!authorized(req)) return unauthorized();
+
+  const { ids, paid } = (await req.json()) as { ids?: string[]; paid?: boolean };
+  if (!Array.isArray(ids) || !ids.length || typeof paid !== "boolean") {
+    return Response.json({ error: "Ongeldige aanvraag" }, { status: 400 });
+  }
+
+  await markVisits(ids, paid);
   return Response.json({ ok: true });
 }
 

@@ -606,3 +606,44 @@ a.expense-row:active {
   font-size: 12px;
   color: #78716c;
 }
+
+/* Let the work done wrap: the paid button leaves little room on one line */
+.row-button .expense-meta {
+  white-space: normal;
+}
+
+.hours-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.rate-form {
+  flex-direction: row;
+}
+
+.rate-form input {
+  width: 92px;
+}
+
+.paid-toggle {
+  padding: 4px 9px;
+  border: 1px solid #d6d3d1;
+  border-radius: 999px;
+  background: white;
+  color: #78716c;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.paid-toggle.on {
+  border-color: #bbf7d0;
+  background: #dcfce7;
+  color: #166534;
+}
+
+.paid-toggle:disabled {
+  opacity: 0.5;
+}
